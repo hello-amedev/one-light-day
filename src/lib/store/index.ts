@@ -92,7 +92,7 @@ export function createStore(options: StoreOptions): AppStore {
     return { t0: scene.et - scene.slowWindow, t1: scene.et + scene.slowWindow };
   }
 
-  /** 時刻を et に動かす時に足す。向きを保つ範囲の外へ出たら、追うのをやめる(3D 側は太陽へ向き直る) */
+  /** 時刻を et に動かす時に足す。向きを保つ範囲の外へ出たら、追うのをやめる(3D 側は自動の向きへ戻る) */
   function releaseLook(et: number): Partial<AppState> {
     const hold = state.lookHold;
     if (!hold || (et >= hold.t0 && et <= hold.t1)) return {};

@@ -38,3 +38,20 @@ export const SCENES: readonly Scene[] = [
   scene('heliopause', '2012-08-25T00:00:00Z', 'ahead', 5 * DAY, 120 * DAY),
   scene('lightday', '2026-11-18T10:16:07Z', 'sun', 1 * DAY, 60 * DAY),
 ];
+
+/** 自動で向く相手と、その時にいる名場面の範囲(範囲の外は null) */
+export interface AutoLook {
+  scene: SceneId | null;
+  target: LookTarget;
+}
+
+/**
+ * 利用者が向きを決めていない間に、ボイジャー視点が向く相手。
+ * 名場面の減速の範囲(場面の前後 slowWindow)の中はその名場面の相手、範囲の外は太陽
+ */
+export function autoLook(et: number): AutoLook {
+  for (const s of SCENES) {
+    if (Math.abs(et - s.et) <= s.slowWindow) return { scene: s.id, target: s.look };
+  }
+  return { scene: null, target: 'sun' };
+}

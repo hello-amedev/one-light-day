@@ -2,7 +2,7 @@
 // ボイジャーの視界は offset = 0。引きの眺めは、太陽とボイジャーの中点を見下ろす位置へのずれ。
 import type { Ephemeris } from '../lib/ephemeris';
 import { AU_KM } from '../lib/ephemeris/types';
-import type { LookTarget } from '../lib/scenes';
+import { autoLook, type LookTarget, type SceneId } from '../lib/scenes';
 import type { ViewId } from '../lib/store';
 import { FOV_BASE_DEG } from '../lib/zoom';
 import { lookDirection } from './look';
@@ -26,8 +26,8 @@ import {
 
 /** 向きを動かす時間(秒) */
 export const LOOK_SECONDS = 0.8;
-/** 名場面の範囲を出て、追うのをやめて太陽へ向き直る時の長さ(再生中なので、ゆっくり) */
-export const LOOK_RELEASE_SECONDS = 1.5;
+/** 自動で見どころへ向き直る時の長さ(再生中なので、ゆっくり) */
+export const AUTO_LOOK_SECONDS = 1.5;
 /** 視点を切り替える時間(秒) */
 export const VIEW_SECONDS = 1.6;
 /** 引きの眺めと本体の視点の間の切り替え(向き直る・寄る・回り込む)の時間(秒) */
@@ -194,8 +194,16 @@ export class CameraRig {
   private eph: Ephemeris;
   /** ボイジャーの視界の向き(単位ベクトル) */
   private dir: Vec3 = [1, 0, 0];
-  /** 追っている相手。利用者がドラッグするまで追い続ける */
+  /** 追っている相手。見回している間は null */
   private follow: LookTarget | null = 'sun';
+  /**
+   * 向きの決め方。'auto' は時刻ごとの見どころ(autoLook)、'target' は「向く」や名場面で決まった相手、
+   * 'free' は利用者が見回した後(次に名場面の範囲へ入ると 'auto' に戻る)
+   */
+  private mode: 'auto' | 'target' | 'free' = 'auto';
+  /** 前のコマでいた名場面の範囲(範囲の外は null)。範囲に入った瞬間を見つけるため */
+  private lastWindow: SceneId | null = null;
+  private reducedMotion: () => boolean;
   private lookAnim: { startDir: Vec3; startMs: number; seconds: number } | null = null;
 
   private ovAz = OVERVIEW_AZ;
@@ -205,8 +213,9 @@ export class CameraRig {
   private trans: { from: CameraPose; startMs: number; seconds: number; kind: 'blend' | 'approach' | 'retreat' } | null = null;
   private lastPose: CameraPose | null = null;
 
-  constructor(eph: Ephemeris) {
+  constructor(eph: Ephemeris, options: { reducedMotion?: () => boolean } = {}) {
     this.eph = eph;
+    this.reducedMotion = options.reducedMotion ?? (() => false);
   }
 
   /** 動きの途中か(途中の間は毎フレーム描き直す) */
@@ -238,16 +247,26 @@ export class CameraRig {
     this.initLook(null, et);
   }
 
-  /** 最初の向き(動かさず、すぐ合わせる) */
+  /** 最初の向き(動かさず、すぐ合わせる)。相手が無ければ自動(その時刻の見どころ) */
   initLook(target: LookTarget | null, et: number): void {
-    const t = target ?? 'sun';
-    this.follow = t;
-    this.lookAnim = null;
-    lookDirection(t, this.eph, et, this.dir);
+    const auto = autoLook(et);
+    this.mode = target ? 'target' : 'auto';
+    this.lastWindow = auto.scene;
+    this.aim(target ?? auto.target, et, 0, false);
   }
 
   /** 「向く」が押された。animate なら約 0.8 秒で向きを動かす。視野(倍率)は変えない(第6段階で自動の望遠をやめた) */
   look(target: LookTarget, et: number, nowMs: number, animate: boolean, seconds: number = LOOK_SECONDS): void {
+    this.mode = 'target';
+    this.aim(target, et, nowMs, animate, seconds);
+  }
+
+  /** 名場面の範囲を出て、決まった相手を追うのをやめた。次のコマから自動(その時刻の見どころ)へ、ゆっくり向き直る */
+  resumeAuto(): void {
+    if (this.mode === 'target') this.mode = 'auto';
+  }
+
+  private aim(target: LookTarget, et: number, nowMs: number, animate: boolean, seconds: number = LOOK_SECONDS): void {
     this.follow = target;
     if (animate) {
       this.lookAnim = { startDir: [...this.dir], startMs: nowMs, seconds };
@@ -273,7 +292,8 @@ export class CameraRig {
 
   /** ボイジャーの視界でドラッグした。1px あたり 視野 ÷ 短い辺 の角度だけ見回す。fovDeg はいまの短い辺の視野 */
   dragVoyager(dx: number, dy: number, shortSidePx: number, fovDeg: number): void {
-    // 見回し始めたら、追う動きは止める
+    // 見回し始めたら、追う動きは止める(次に名場面の範囲へ入るまで)
+    this.mode = 'free';
     this.follow = null;
     this.lookAnim = null;
     const k = (fovDeg * DEG) / shortSidePx;
@@ -305,7 +325,7 @@ export class CameraRig {
     voyagerFov: number = FOV_BASE_DEG,
     craftPose: CameraPose | null = null,
   ): CameraPose {
-    this.updateVoyager(nowMs, et);
+    this.updateVoyager(nowMs, et, view);
     let target: CameraPose;
     if (view === 'craft' && craftPose) target = craftPose;
     else if (view === 'overview') target = overviewPose(voyagerFromSun, this.ovAz, this.ovEl, this.ovZoom);
@@ -324,7 +344,16 @@ export class CameraRig {
     return pose;
   }
 
-  private updateVoyager(nowMs: number, et: number): void {
+  private updateVoyager(nowMs: number, et: number, view: ViewId): void {
+    const auto = autoLook(et);
+    const entered = auto.scene !== null && auto.scene !== this.lastWindow;
+    this.lastWindow = auto.scene;
+    // 見回した後は、次に名場面の範囲へ入った時に自動へ戻す(見回した時にいた範囲の中では戻さない)
+    if (this.mode === 'free' && entered) this.mode = 'auto';
+    // 自動の間は、見どころが変わったらゆっくり向き直る。ボイジャー視点を見ていない間と、動きを減らす設定では、すぐ合わせる
+    if (this.mode === 'auto' && this.follow !== auto.target) {
+      this.aim(auto.target, et, nowMs, view === 'voyager' && !this.reducedMotion(), AUTO_LOOK_SECONDS);
+    }
     if (!this.follow) return;
     // 追う相手の向きは毎回引き直す(再生中に相手が画面から逃げない)。向ける途中は始点と今の向きの間を進む
     const goal = lookDirection(this.follow, this.eph, et);

@@ -9,7 +9,7 @@ import type { AppState, AppStore } from '../lib/store';
 import { Bodies } from './bodies';
 import { CraftView } from './craft';
 import { fovFromMagnification } from '../lib/zoom';
-import { basisFromForward, CameraRig, LOOK_RELEASE_SECONDS, verticalFovDeg } from './camera';
+import { basisFromForward, CameraRig, verticalFovDeg } from './camera';
 import { DROP_FADE_S, LINE_FADE_S, stepToward, viewLineFade } from './fade';
 import type { FrameContext } from './frame';
 import { attachInput } from './input';
@@ -109,12 +109,12 @@ export function createStage(options: StageOptions): Stage {
   const craft = new CraftView({ eph, onChange: () => invalidate() });
   if (store.get().view === 'craft') craft.activate();
 
-  const rig = new CameraRig(eph);
-  const initial = store.get();
-  rig.initLook(initial.lookTarget, initial.et);
-
   const reducedMotion = (): boolean =>
     typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const rig = new CameraRig(eph, { reducedMotion });
+  const initial = store.get();
+  rig.initLook(initial.lookTarget, initial.et);
 
   // ── 大きさ ──
   let width = 1;
@@ -192,10 +192,10 @@ export function createStage(options: StageOptions): Stage {
       lastResetSeq = s.resetSeq;
       rig.reset(s.et);
     }
-    // 名場面の範囲を出て追うのをやめた: 開いた直後と同じく太陽へ、ゆっくり向き直る
+    // 名場面の範囲を出て追うのをやめた: 自動(その時刻の見どころ)へ戻す。向き直りは次のコマから 3D 側がゆっくり動かす
     if (s.lookReleaseSeq !== lastReleaseSeq) {
       lastReleaseSeq = s.lookReleaseSeq;
-      rig.look('sun', s.et, now, s.view === 'voyager' && !reducedMotion(), LOOK_RELEASE_SECONDS);
+      rig.resumeAuto();
     }
     invalidate();
   });
